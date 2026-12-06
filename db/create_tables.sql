@@ -1,6 +1,3 @@
--- Tables used by 1.3 Student Course Selection
--- Run order: create_tables.sql -> alter_tables.sql -> insert_data.sql
-
 DROP TABLE IF EXISTS student_courses;
 DROP TABLE IF EXISTS course_prerequisite;
 DROP TABLE IF EXISTS courses;
