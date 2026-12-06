@@ -1,21 +1,28 @@
 export const INVALID_LOGIN = 'User not registered or invalid credentials'
 
+// The login token is an HttpOnly cookie set by the backend, so it is not handled here.
+// For POST/PUT/DELETE the CSRF token from the XSRF-TOKEN cookie is sent back in a header.
+function csrfToken() {
+  const match = document.cookie.match(/(?:^|; )XSRF-TOKEN=([^;]*)/)
+  return match ? decodeURIComponent(match[1]) : ''
+}
+
 export async function api(path, options = {}) {
-  const token = sessionStorage.getItem('token')
-  const res = await fetch('/api' + path, {
-    ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: 'Bearer ' + token
-    }
-  })
+  const method = (options.method || 'GET').toUpperCase()
+  const headers = { 'Content-Type': 'application/json' }
+  if (method !== 'GET') headers['X-XSRF-TOKEN'] = csrfToken()
+
+  const res = await fetch('/api' + path, { ...options, headers })
 
   if (res.status === 401) {
-    // token missing, invalid or expired: back to the login page with a message
-    sessionStorage.removeItem('token')
-    sessionStorage.setItem('loginError', INVALID_LOGIN)
-    window.location.reload()
-    throw new Error(INVALID_LOGIN)
+    if (path !== '/me') {
+      // login expired while using the app: reload shows the login page with a message
+      sessionStorage.setItem('loginError', 'Session expired, please sign in again')
+      window.location.reload()
+    }
+    const error = new Error('Not logged in')
+    error.status = 401
+    throw error
   }
 
   const body = await res.json().catch(() => null)
