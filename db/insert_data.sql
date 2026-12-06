@@ -1,5 +1,3 @@
--- Sample data. Replace the emails marked CHANGE with your own Google accounts.
-
 INSERT INTO departments (name, capacity) VALUES
     ('Admin', 10),
     ('Faculty', 50);
