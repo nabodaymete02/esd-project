@@ -27,6 +27,11 @@ export default function AdminCourses() {
 
   return (
     <>
+      <h1 className="page-title">
+        Courses &amp; <em>enrolments</em>
+      </h1>
+      <p className="lead">See how full each course is and who has selected it.</p>
+
       <div className="stats">
         <div className="stat">
           <span>Courses</span>

@@ -78,12 +78,15 @@ export default function CourseSelection() {
 
   return (
     <>
+      <h1 className="page-title">
+        Choose your <em>courses</em>
+      </h1>
+
       <div className="stats">
         <div className="stat">
           <span>Selected courses</span>
           <strong>
             {selected.length}
-            <small>min {MIN}, max {MAX}</small>
           </strong>
         </div>
         <div className="stat">
