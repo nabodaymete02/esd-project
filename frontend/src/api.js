@@ -1,35 +1,60 @@
 export const INVALID_LOGIN = 'User not registered or invalid credentials'
 
-// The login token is an HttpOnly cookie set by the backend, so it is not handled here.
-// For POST/PUT/DELETE the CSRF token from the XSRF-TOKEN cookie is sent back in a header.
-function csrfToken() {
-  const match = document.cookie.match(/(?:^|; )XSRF-TOKEN=([^;]*)/)
-  return match ? decodeURIComponent(match[1]) : ''
+// The session ({ token, user }) lives in sessionStorage, so it survives a reload.
+// Only OUR token is kept there, never the Google token.
+const SESSION_KEY = 'session'
+
+export function loadSession() {
+  try {
+    return JSON.parse(sessionStorage.getItem(SESSION_KEY))
+  } catch {
+    return null
+  }
 }
 
-export async function api(path, options = {}) {
-  const method = (options.method || 'GET').toUpperCase()
-  const headers = { 'Content-Type': 'application/json' }
-  if (method !== 'GET') headers['X-XSRF-TOKEN'] = csrfToken()
+export function saveSession(session) {
+  sessionStorage.setItem(SESSION_KEY, JSON.stringify(session))
+}
 
-  const res = await fetch('/api' + path, { ...options, headers })
+export function clearSession() {
+  sessionStorage.removeItem(SESSION_KEY)
+}
 
-  if (res.status === 401) {
-    if (path !== '/me') {
-      // login expired while using the app: reload shows the login page with a message
-      sessionStorage.setItem('loginError', 'Session expired, please sign in again')
-      window.location.reload()
-    }
-    const error = new Error('Not logged in')
-    error.status = 401
-    throw error
-  }
+// Plain request, no login needed (used for the Google sign-in itself).
+// Throws an Error with the message from the backend, and the HTTP status in error.status.
+export async function apiFetch(path, options = {}) {
+  const res = await fetch('/api' + path, {
+    ...options,
+    headers: { 'Content-Type': 'application/json', ...options.headers }
+  })
 
   const body = await res.json().catch(() => null)
   if (!res.ok) {
-    if (body && body.message) throw new Error(body.message)
-    if (res.status === 403) throw new Error('You are not allowed to do this')
-    throw new Error('Request failed (' + res.status + ')')
+    let message = 'Request failed (' + res.status + ')'
+    if (body && body.message) message = body.message
+    else if (res.status === 403) message = 'You are not allowed to do this'
+    const error = new Error(message)
+    error.status = res.status
+    throw error
   }
   return body
+}
+
+// Request for a logged-in user: sends the Bearer token
+export async function api(path, options = {}) {
+  const token = loadSession()?.token
+  try {
+    return await apiFetch(path, {
+      ...options,
+      headers: { ...options.headers, Authorization: 'Bearer ' + token }
+    })
+  } catch (err) {
+    if (err.status === 401) {
+      // login expired while using the app: reload shows the login page with a message
+      clearSession()
+      sessionStorage.setItem('loginError', 'Session expired, please sign in again')
+      window.location.reload()
+    }
+    throw err
+  }
 }
