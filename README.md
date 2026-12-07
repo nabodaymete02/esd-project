@@ -34,7 +34,7 @@ academic-erp
 │   └── insert_data.sql
 ├── backend                  Spring Boot
 │   └── src/main/java/com/esd/erp
-│       ├── config           SecurityConfig (Google token check + roles)
+│       ├── config           SecurityConfig (Bearer token + roles)
 │       ├── controller       REST endpoints
 │       ├── dto
 │       ├── entity           JPA entities
@@ -44,6 +44,7 @@ academic-erp
 └── frontend                 React
     └── src
         ├── api.js           fetch wrapper (adds token, reads error message)
+        ├── auth             AuthContext, googleRedirect, GoogleCallback, GoogleLoginBox
         ├── App.jsx          login + role based page
         └── pages
             ├── CourseSelection.jsx   student page
@@ -88,8 +89,8 @@ cd academic-erp
 
 1. Go to Google Cloud Console → APIs & Services → Credentials.
 2. Create an **OAuth client ID** of type **Web application**.
-3. Under **Authorized JavaScript origins** add `http://localhost:5173`. No redirect URI is needed (the popup sign in returns an ID token directly).
-4. Copy the client ID. No client secret is used.
+3. Under **Authorized redirect URIs** add `http://localhost:5173/auth/callback`.
+4. Copy the client ID and the client secret.
 
 ### 3. Database
 
@@ -121,6 +122,8 @@ Fill in `backend/.env`:
 DB_USERNAME=postgres
 DB_PASSWORD=<your postgres password>
 GOOGLE_CLIENT_ID=<client id from step 2>
+GOOGLE_CLIENT_SECRET=<client secret from step 2>
+JWT_SECRET=<any random string of 32 or more characters>
 ```
 
 Run it:
@@ -160,25 +163,32 @@ Open `http://localhost:5173`. Vite proxies `/api` to the backend, so no CORS set
 ### Config and secrets
 
 - `backend/.env` and `frontend/.env` hold local values and are ignored by git. Only the `.env.example` files are committed.
-- `application.properties` reads `DB_USERNAME`, `DB_PASSWORD` and `GOOGLE_CLIENT_ID` from `backend/.env` (or from real environment variables).
-- The Google client ID is public (it is visible in the browser anyway); the DB password is the only real secret.
+- `application.properties` reads `DB_USERNAME`, `DB_PASSWORD`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `JWT_SECRET` from `backend/.env` (or from real environment variables).
+- The Google client ID is public (it is visible in the browser anyway). The DB password, client secret and JWT secret must stay private.
 
 ## How login works
 
-1. React shows the Google sign in button (`@react-oauth/google`) and gets a Google ID token.
-2. Every API call sends it as `Authorization: Bearer <token>`.
-3. Spring Security (oauth2 resource server) verifies the token signature with Google's public keys, the issuer and the audience (our client id).
-4. The email from the token is looked up in the database to decide the role (`ROLE_ADMIN` / `ROLE_STUDENT`).
+1. React sends the browser to Google (`frontend/src/auth/googleRedirect.js`, authorization code flow with PKCE). Google redirects back to `/auth/callback` with a one-time code.
+2. React sends the code and PKCE verifier to `POST /api/auth/google`. The backend exchanges them for Google's ID token using the client secret. Google's token is never stored.
+3. The backend (`GoogleTokenVerifier`) checks the signature with Google's public keys, the issuer, the expiry and the audience (our client id), and requires a verified email.
+4. The email is looked up in the database. If it is registered, the backend answers with its **own** token (`{ accessToken, tokenType, expiresIn }`, valid for one hour). Otherwise: 403.
+5. React keeps `{ token, user }` in `sessionStorage` (`AuthContext`) and sends `Authorization: Bearer <our token>` on every API call.
+6. Spring Security (oauth2 resource server) verifies our token; the role (`ROLE_ADMIN` / `ROLE_STUDENT`) is always read from the database by email, never from a token.
+
+There are no cookies and no server session, so no CSRF handling is needed. Logout just clears the session in the browser.
 
 ## API
 
 | Method | URL | Role | Description |
 |--------|-----|------|-------------|
+| POST | `/api/auth/google` | no login needed | exchange Google code for our token, body `{ "code": "...", "codeVerifier": "..." }` |
 | GET | `/api/me` | any logged in | name and role of current user |
 | GET | `/api/courses` | Admin, Student | all courses with professor, prerequisites, enrolled count |
 | GET | `/api/registrations/me` | Student | ids of courses the student has selected |
 | PUT | `/api/registrations/me` | Student | save selection, body `{ "courseIds": [1,2,3,4] }` |
 | GET | `/api/admin/courses/{id}/students` | Admin | students enrolled in a course |
+
+Swagger UI is at `http://localhost:8080/swagger-ui/index.html`.
 
 
 ## Validations and error handling
@@ -199,7 +209,9 @@ Checked in the frontend (checkbox gets disabled) and again in the backend (`Regi
 | Course not found (admin) | 404 |
 | No token / expired token | 401, frontend logs out |
 | Student calling admin API or vice versa | 403 |
-| Unregistered Google account / wrong role picked | 403 - User not registered or invalid credentials |
+| Invalid or already used Google code | 401 - Invalid Google token |
+| Unregistered Google account | 403 - User not registered or invalid credentials |
+| Wrong role picked on login page | frontend shows - User not registered or invalid credentials |
 
 
 ## Some Example flow
