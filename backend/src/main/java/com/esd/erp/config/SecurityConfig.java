@@ -30,8 +30,10 @@ public class SecurityConfig {
                         .requestMatchers("/api/admin/**").hasRole(UserService.ADMIN)
                         .requestMatchers("/api/registrations/**").hasRole(UserService.STUDENT)
                         .requestMatchers("/api/courses/**").hasAnyRole(UserService.ADMIN, UserService.STUDENT)
-                        // the Google token is checked in AuthController, there is no login yet at this point
-                        .requestMatchers("/api/auth/google").permitAll()
+                        // sign-in: the Google token is checked in AuthController, there is no login yet.
+                        // refresh and logout are public too: the access token may already have expired,
+                        // they are protected by the refresh token cookie instead
+                        .requestMatchers("/api/auth/google", "/api/auth/refresh", "/api/auth/logout").permitAll()
                         .requestMatchers("/swagger-ui/**", "/swagger-ui.html", "/v3/api-docs/**").permitAll()
                         .anyRequest().authenticated())
                 // Every other API call is authenticated by our own JWT.
