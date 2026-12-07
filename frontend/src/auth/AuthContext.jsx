@@ -1,5 +1,5 @@
 import { createContext, useContext, useState } from 'react'
-import { INVALID_LOGIN, apiFetch, clearSession, loadSession, saveSession } from '../api'
+import { INVALID_LOGIN, apiFetch, clearSession, loadSession, saveSession, serverLogout } from '../api'
 
 const AuthContext = createContext(null)
 
@@ -33,6 +33,7 @@ export function AuthProvider({ children }) {
   }
 
   function logout() {
+    serverLogout() // revokes the refresh token, the screen does not wait for it
     clearSession()
     setSession(null)
   }
