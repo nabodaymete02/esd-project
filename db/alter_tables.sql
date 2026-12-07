@@ -33,3 +33,8 @@ ALTER TABLE student_courses ADD CONSTRAINT fk_sc_course
 
 CREATE INDEX idx_course_faculty ON courses (faculty);
 CREATE INDEX idx_sc_course ON student_courses (course_id);
+
+ALTER TABLE refresh_tokens ADD CONSTRAINT uk_refresh_token_hash UNIQUE (token_hash);
+ALTER TABLE refresh_tokens ADD CONSTRAINT chk_refresh_expiry CHECK (expires_at > issued_at);
+CREATE INDEX idx_refresh_family ON refresh_tokens (family_id);
+CREATE INDEX idx_refresh_expires ON refresh_tokens (expires_at);
