@@ -34,7 +34,7 @@ academic-erp
 │   └── insert_data.sql
 ├── backend                  Spring Boot
 │   └── src/main/java/com/esd/erp
-│       ├── config           SecurityConfig (Bearer token + roles)
+│       ├── config           SecurityConfig (Bearer token + roles), JwtConfig
 │       ├── controller       REST endpoints
 │       ├── dto
 │       ├── entity           JPA entities
@@ -43,7 +43,7 @@ academic-erp
 │       └── service          business rules
 └── frontend                 React
     └── src
-        ├── api.js           fetch wrapper (adds token, reads error message)
+        ├── api.js           fetch wrapper (adds token, refreshes it on 401, reads error message)
         ├── auth             AuthContext, googleRedirect, GoogleCallback, GoogleLoginBox
         ├── App.jsx          login + role based page
         └── pages
@@ -63,6 +63,8 @@ Only the tables needed for this use case are taken from the given UML:
 - `student_courses` (id, student_id → students, course_id → courses)
 
 `course_prerequisite` is a self many-to-many on `courses` and `student_courses` is the many-to-many between students and courses.
+
+One extra table is not part of the UML: `refresh_tokens` (token_id, token_hash, email, family_id, family_started_at, issued_at, expires_at, used_at, revoked_at) stores the login sessions for the refresh token. It has no foreign key because the owner is either an employee or a student.
 
 Scripts:
 - `create_tables.sql` - tables with primary keys
@@ -171,17 +173,31 @@ Open `http://localhost:5173`. Vite proxies `/api` to the backend, so no CORS set
 1. React sends the browser to Google (`frontend/src/auth/googleRedirect.js`, authorization code flow with PKCE). Google redirects back to `/auth/callback` with a one-time code.
 2. React sends the code and PKCE verifier to `POST /api/auth/google`. The backend exchanges them for Google's ID token using the client secret. Google's token is never stored.
 3. The backend (`GoogleTokenVerifier`) checks the signature with Google's public keys, the issuer, the expiry and the audience (our client id), and requires a verified email.
-4. The email is looked up in the database. If it is registered, the backend answers with its **own** token (`{ accessToken, tokenType, expiresIn }`, valid for one hour). Otherwise: 403.
-5. React keeps `{ token, user }` in `sessionStorage` (`AuthContext`) and sends `Authorization: Bearer <our token>` on every API call.
-6. Spring Security (oauth2 resource server) verifies our token; the role (`ROLE_ADMIN` / `ROLE_STUDENT`) is always read from the database by email, never from a token.
+4. The email is looked up in the database. If it is registered, the backend answers with its **own** access token (`{ accessToken, tokenType, expiresIn }`, valid for 15 minutes) and sets a **refresh token** in an `HttpOnly` cookie. Otherwise: 403.
+5. React keeps `{ token, user }` in `sessionStorage` (`AuthContext`) and sends `Authorization: Bearer <access token>` on every API call.
+6. Spring Security (oauth2 resource server) verifies the access token; the role (`ROLE_ADMIN` / `ROLE_STUDENT`) is always read from the database by email, never from a token.
 
-There are no cookies and no server session, so no CSRF handling is needed. Logout just clears the session in the browser.
+### Refresh token
+
+The access token is short lived on purpose. When it expires, an API call answers 401 and `api.js` calls `POST /api/auth/refresh` once, then repeats the original call with the new access token. The user notices nothing.
+
+- The refresh token is a random string sent only in the cookie `refresh_token` (`HttpOnly`, `SameSite=Strict`, `Path=/api/auth`, `Secure` when `REFRESH_COOKIE_SECURE=true`). JavaScript cannot read it.
+- Only its SHA-256 hash is stored, in the table `refresh_tokens`. A database leak does not reveal usable tokens.
+- **Rotation:** every refresh returns a new refresh token and marks the old one as used.
+- **Reuse detection:** if a used token is presented again, it was copied. The whole token family is revoked, so both the thief and the real user have to sign in again.
+- **Limits:** a refresh token lives 7 days; a login (token family) can never be extended beyond 30 days (`app.refresh-token-days`, `app.refresh-family-max-days`).
+- **Logout** (`POST /api/auth/logout`) revokes the family and removes the cookie. The access token already issued works until it expires (at most 15 minutes), because it is stateless.
+- If the user was removed from the database, the refresh is refused with 403 and the family is revoked.
+- Requests to `/api/auth/refresh` and `/api/auth/logout` must not carry an expired `Authorization` header (Spring would reject it before the controller runs). `api.js` does not send one.
+- The cookie is shared by the whole browser while the access token lives per tab. If two different users are signed in in two tabs, the tab whose user does not own the cookie is signed out at its next refresh. Use separate browser profiles or private windows to keep two users signed in for longer than 15 minutes.
 
 ## API
 
 | Method | URL | Role | Description |
 |--------|-----|------|-------------|
-| POST | `/api/auth/google` | no login needed | exchange Google code for our token, body `{ "code": "...", "codeVerifier": "..." }` |
+| POST | `/api/auth/google` | no login needed | exchange Google code for our access token (body) and refresh token (cookie), body `{ "code": "...", "codeVerifier": "..." }` |
+| POST | `/api/auth/refresh` | refresh cookie | rotate the refresh token, answer with a new access token; 401 when missing, used, revoked or expired |
+| POST | `/api/auth/logout` | refresh cookie | revoke the login on the server and remove the cookie, answers 204 |
 | GET | `/api/me` | any logged in | name and role of current user |
 | GET | `/api/courses` | Admin, Student | all courses with professor, prerequisites, enrolled count |
 | GET | `/api/registrations/me` | Student | ids of courses the student has selected |
@@ -207,7 +223,9 @@ Checked in the frontend (checkbox gets disabled) and again in the backend (`Regi
 | Wrong HTTP method (e.g. POST instead of PUT) | 405 |
 | Body is not JSON | 415 - Request body must be JSON |
 | Course not found (admin) | 404 |
-| No token / expired token | 401, frontend logs out |
+| No token / expired access token | 401, frontend refreshes the token and repeats the call |
+| Refresh token missing, expired, revoked or reused | 401 - Session expired, please sign in again, frontend logs out |
+| Refresh for a user removed from the database | 403 - User not registered or invalid credentials |
 | Student calling admin API or vice versa | 403 |
 | Invalid or already used Google code | 401 - Invalid Google token |
 | Unregistered Google account | 403 - User not registered or invalid credentials |
@@ -228,4 +246,4 @@ Exception flow: save with only 3 courses; try CS510 (full); log in with an unreg
 - URL access per role: `SecurityConfig.filterChain`
 - Error messages / status codes: `GlobalExceptionHandler`
 - New field on course: `courses` table in `create_tables.sql` → `Course` entity → `CourseDto` → `CourseService.toDto` → the table in `CourseSelection.jsx` / `AdminCourses.jsx`
-- New endpoint: controller → service → repository
+- New endpoint: controller → service → repository
